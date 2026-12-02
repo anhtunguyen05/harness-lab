@@ -118,3 +118,71 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 
 ### R21. Kết quả
 - `balances` và `transfers` luôn tính bằng VND, giữ nguyên R8, R9.
+
+## M5 – Nhóm có trạng thái, hoá đơn nhà hàng, người chỉ dùng tiền mặt
+
+> **BẢN NHÁP – chờ duyệt.** Các mục `CHƯA CHỐT` phải được chốt trước khi code.
+> Mã lỗi mới và kiểu mới cần thêm vào `contracts/api.ts` (file không được tự sửa): xem mục "Cần trưởng nhóm duyệt" cuối phần này.
+
+### R22. Tạo nhóm
+- `POST /groups`, body: `{ members, cashOnly?, treasurer? }`.
+  - `members`: theo R2.
+  - `cashOnly`: mảng tên người chỉ dùng tiền mặt, mặc định `[]`, không trùng tên.
+  - `treasurer`: tên thủ quỹ.
+- Thành công → 201 `{ "id": "<chuỗi>" }`. `id` do server sinh, duy nhất trong một `createApp()`.
+- `cashOnly` hoặc `treasurer` có tên không thuộc `members` → 400 `UNKNOWN_MEMBER`.
+- `cashOnly` không rỗng mà thiếu `treasurer` → 400 `INVALID_REQUEST`.
+- `treasurer` nằm trong `cashOnly` → 400 `INVALID_REQUEST`.
+- `treasurer` có mà `cashOnly` rỗng: hợp lệ, không có tác dụng.
+- Sai kiểu / trùng tên / `members` sai (R2) → 400 `INVALID_REQUEST`.
+- Thứ tự kiểm lỗi: hình dạng (`INVALID_REQUEST`) → tên không thuộc `members` (`UNKNOWN_MEMBER`) → ràng buộc thủ quỹ (`INVALID_REQUEST`).
+- Dữ liệu nhóm lưu trong bộ nhớ, thuộc kho của `createApp()`.
+
+### R23. Thêm khoản chi vào nhóm
+- `POST /groups/:id/expenses`, body là **một** khoản chi: khoản chi thường (hình dạng `Expense` của M1/M3, kể cả `currency`) hoặc hoá đơn nhà hàng (R24).
+- Kiểm lỗi theo R10 (hình dạng → `currency` → số tiền → thành viên → `EXACT_MISMATCH`), với `members` là thành viên của nhóm.
+- Thành công → 201 `{ "status": "recorded" }`. Khoản chi lỗi không được ghi.
+- Nhóm không tồn tại → 404 `{ "error": "GROUP_NOT_FOUND" }`, kiểm **trước** mọi kiểm tra body. (CHƯA CHỐT: CLAUDE.md quy ước lỗi nghiệp vụ là 400; 404 là đề xuất.)
+
+### R24. Hoá đơn nhà hàng
+- Khoản chi có `"type": "restaurant"`, các trường: `payer`, `items`, `discount?` (mặc định 0). Chỉ VND; có `currency` khác `"VND"` → 400 `UNSUPPORTED_CURRENCY`. Không gửi `split`, `amount`.
+- `items`: mảng khác rỗng, mỗi món `{ name: chuỗi khác rỗng, price: số nguyên > 0 (R1), person: chuỗi }`. Mỗi món có đúng một người gọi. Sai hình dạng → 400 `INVALID_REQUEST`; `price` sai → 400 `INVALID_AMOUNT`.
+- `discount`: số nguyên VND, `0 ≤ discount ≤ tổng tiền món`. Sai → 400 `INVALID_AMOUNT`.
+- `payer` và mọi `person` phải thuộc nhóm → 400 `UNKNOWN_MEMBER`.
+- Tính tiền:
+  1. `tổng món` = tổng `price`; `sau giảm` = `tổng món − discount`.
+  2. `phí dịch vụ` = 5% × `sau giảm`, làm tròn tới 1đ gần nhất, ,5 làm tròn lên. Phí tính **sau** giảm giá.
+  3. `amount` = `sau giảm + phí dịch vụ`.
+- Phân bổ: chia tỷ lệ theo R6 trên `amount`, với tỷ lệ của mỗi người = **tổng tiền món người đó gọi** (trước giảm giá). Làm tròn xuống 1.000đ, phần dư về người có tỷ lệ lớn nhất, bằng nhau → tên đứng đầu A→Z. Người trả tiền không được ưu tiên phần dư.
+- Giảm giá và phí dịch vụ vì vậy được phân bổ theo đúng tỷ lệ món đã gọi, không tính riêng từng loại.
+- Thứ tự kiểm lỗi: hình dạng → `currency` → `price`/`discount` → thành viên.
+
+### R25. Tổng kết nhóm
+- `GET /groups/:id/summary` → 200 `{ "balances": { tên: số dư }, "transfers": [...] }`, tính bằng VND. Nhóm không tồn tại → như R23.
+- Bước 1: số dư từ các khoản chi đã ghi của nhóm theo R8 (`balances` có đủ mọi thành viên).
+- Bước 2: trừ các lần chuyển đã ghi nhận ở M2 (`GET /wallet/payments`) mà **cả `from` lẫn `to` đều là thành viên nhóm**: với mỗi payment, `số dư[from] += amount`, `số dư[to] −= amount` (người chuyển đã trả bớt nợ, người nhận đã nhận bớt tiền). Tổng số dư vẫn bằng 0.
+- Webhook M2 không có `groupId` (contract không được sửa), nên payment giữa hai người cùng thuộc nhiều nhóm sẽ bị trừ ở **mọi** nhóm đó. CHƯA CHỐT: chấp nhận hạn chế này hay thêm `groupId` (cần đổi contract)?
+- Bước 3: sinh `transfers` theo R9 sửa đổi (R26).
+- Không có khoản chi và không có payment → mọi số dư 0, `transfers: []`.
+
+### R26. R9 sửa đổi – người chỉ dùng tiền mặt (thay thế R9 cho nhóm)
+- Chạy thuật toán tham lam R9 **nguyên văn** trên số dư của R25, ra danh sách `T0`.
+- Mỗi khoản `{from: A, to: B, amount: x}` trong `T0`, theo thứ tự:
+  - Nếu cả `A` lẫn `B` đều không thuộc `cashOnly` → giữ nguyên.
+  - Ngược lại, thay bằng hai khoản liên tiếp `{from: A, to: T, amount: x}` rồi `{from: T, to: B, amount: x}` (T = thủ quỹ).
+  - Khoản nào có `from === to` (tức `A === T` hoặc `B === T`) bị bỏ, chỉ giữ khoản còn lại.
+- Không gộp các khoản của thủ quỹ với nhau, giữ nguyên thứ tự sinh ra, không sắp xếp lại.
+- Thủ quỹ chỉ là trung gian: số dư trong `balances` không đổi.
+- Nhóm không có người cashOnly → `transfers` giống hệt R9.
+- `POST /split` (M1) giữ R9 nguyên bản, không bị ảnh hưởng.
+
+### Cần trưởng nhóm duyệt (đụng `contracts/api.ts`)
+- Thêm mã lỗi: `GROUP_NOT_FOUND`.
+- Thêm kiểu: `CreateGroupRequest/Response`, `RestaurantExpense`, `GroupSummaryResponse`; mở rộng kiểu body của `POST /groups/:id/expenses`.
+- Không thêm trường vào `WalletWebhookRequest`.
+
+### Mục CHƯA CHỐT
+1. 404 hay 400 cho `GROUP_NOT_FOUND` (R23).
+2. Payment M2 không gắn nhóm: chấp nhận trừ ở mọi nhóm chứa cả hai người (R25)?
+3. Hoá đơn nhà hàng ngoại tệ: hiện bị chặn (R24).
+4. R26 áp dụng "chạy tham lam rồi chèn thủ quỹ". Nếu muốn thuật toán tham lam khác (ví dụ thủ quỹ gom/chia lại), cần đổi spec.
