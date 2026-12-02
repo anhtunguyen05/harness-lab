@@ -127,7 +127,8 @@ function participantsOf(e: Record<string, unknown>): string[] {
   return Object.keys((e.split === 'shares' ? e.shares : e.exact) as object)
 }
 
-function settle(balances: Record<string, number>): Transfer[] {
+/** R9: thuật toán tham lam xác định. Thay đổi `balances` truyền vào. */
+export function settle(balances: Record<string, number>): Transfer[] {
   const transfers: Transfer[] = []
   const names = Object.keys(balances)
   for (;;) {

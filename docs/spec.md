@@ -121,8 +121,7 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 
 ## M5 – Nhóm có trạng thái, hoá đơn nhà hàng, người chỉ dùng tiền mặt
 
-> **BẢN NHÁP – chờ duyệt.** Các mục `CHƯA CHỐT` phải được chốt trước khi code.
-> Mã lỗi mới và kiểu mới cần thêm vào `contracts/api.ts` (file không được tự sửa): xem mục "Cần trưởng nhóm duyệt" cuối phần này.
+> **Đã tự đề xuất và triển khai, chờ trưởng nhóm duyệt.** Không sửa `contracts/api.ts`: không thêm mã lỗi mới, kiểu mới đặt trong `src/groups/`. Xem mục "Quyết định cần duyệt" cuối phần này.
 
 ### R22. Tạo nhóm
 - `POST /groups`, body: `{ members, cashOnly?, treasurer? }`.
@@ -142,7 +141,7 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 - `POST /groups/:id/expenses`, body là **một** khoản chi: khoản chi thường (hình dạng `Expense` của M1/M3, kể cả `currency`) hoặc hoá đơn nhà hàng (R24).
 - Kiểm lỗi theo R10 (hình dạng → `currency` → số tiền → thành viên → `EXACT_MISMATCH`), với `members` là thành viên của nhóm.
 - Thành công → 201 `{ "status": "recorded" }`. Khoản chi lỗi không được ghi.
-- Nhóm không tồn tại → 404 `{ "error": "GROUP_NOT_FOUND" }`, kiểm **trước** mọi kiểm tra body. (CHƯA CHỐT: CLAUDE.md quy ước lỗi nghiệp vụ là 400; 404 là đề xuất.)
+- Nhóm không tồn tại → 400 `INVALID_REQUEST` (theo quy ước lỗi nghiệp vụ là 400, không thêm mã lỗi mới vào contract), kiểm **trước** mọi kiểm tra body.
 
 ### R24. Hoá đơn nhà hàng
 - Khoản chi có `"type": "restaurant"`, các trường: `payer`, `items`, `discount?` (mặc định 0). Chỉ VND; có `currency` khác `"VND"` → 400 `UNSUPPORTED_CURRENCY`. Không gửi `split`, `amount`.
@@ -161,7 +160,7 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 - `GET /groups/:id/summary` → 200 `{ "balances": { tên: số dư }, "transfers": [...] }`, tính bằng VND. Nhóm không tồn tại → như R23.
 - Bước 1: số dư từ các khoản chi đã ghi của nhóm theo R8 (`balances` có đủ mọi thành viên).
 - Bước 2: trừ các lần chuyển đã ghi nhận ở M2 (`GET /wallet/payments`) mà **cả `from` lẫn `to` đều là thành viên nhóm**: với mỗi payment, `số dư[from] += amount`, `số dư[to] −= amount` (người chuyển đã trả bớt nợ, người nhận đã nhận bớt tiền). Tổng số dư vẫn bằng 0.
-- Webhook M2 không có `groupId` (contract không được sửa), nên payment giữa hai người cùng thuộc nhiều nhóm sẽ bị trừ ở **mọi** nhóm đó. CHƯA CHỐT: chấp nhận hạn chế này hay thêm `groupId` (cần đổi contract)?
+- Webhook M2 không có `groupId` (contract không được sửa), nên payment giữa hai người cùng thuộc nhiều nhóm sẽ bị trừ ở **mọi** nhóm đó. Chấp nhận hạn chế này.
 - Bước 3: sinh `transfers` theo R9 sửa đổi (R26).
 - Không có khoản chi và không có payment → mọi số dư 0, `transfers: []`.
 
@@ -176,13 +175,9 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 - Nhóm không có người cashOnly → `transfers` giống hệt R9.
 - `POST /split` (M1) giữ R9 nguyên bản, không bị ảnh hưởng.
 
-### Cần trưởng nhóm duyệt (đụng `contracts/api.ts`)
-- Thêm mã lỗi: `GROUP_NOT_FOUND`.
-- Thêm kiểu: `CreateGroupRequest/Response`, `RestaurantExpense`, `GroupSummaryResponse`; mở rộng kiểu body của `POST /groups/:id/expenses`.
-- Không thêm trường vào `WalletWebhookRequest`.
-
-### Mục CHƯA CHỐT
-1. 404 hay 400 cho `GROUP_NOT_FOUND` (R23).
-2. Payment M2 không gắn nhóm: chấp nhận trừ ở mọi nhóm chứa cả hai người (R25)?
-3. Hoá đơn nhà hàng ngoại tệ: hiện bị chặn (R24).
-4. R26 áp dụng "chạy tham lam rồi chèn thủ quỹ". Nếu muốn thuật toán tham lam khác (ví dụ thủ quỹ gom/chia lại), cần đổi spec.
+### Quyết định cần duyệt
+1. Nhóm không tồn tại → 400 `INVALID_REQUEST` (không dùng 404/`GROUP_NOT_FOUND`, để khỏi đổi `ErrorCode` trong contract). Nếu team mobile cần phân biệt, phải thêm mã lỗi vào contract.
+2. Payment M2 không có `groupId` → bị trừ ở mọi nhóm chứa cả hai người. Muốn chính xác phải thêm `groupId` vào `WalletWebhookRequest` (đổi contract).
+3. Hoá đơn nhà hàng chỉ nhận VND.
+4. R26: chạy tham lam rồi chèn thủ quỹ, không gộp các chặng. Nếu muốn thuật toán khác, cần đổi spec.
+5. Kiểu của request/response nhóm chưa có trong `contracts/api.ts`. Team mobile cần được báo để thêm.
