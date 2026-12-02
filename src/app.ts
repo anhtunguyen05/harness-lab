@@ -1,6 +1,7 @@
 import { statsRouter } from "./stats/preview"; 
 import express from "express";
 import { SIGNATURE_HEADER } from "../contracts/api";
+import { createGroupStore } from "./groups/groups";
 import { SplitError, splitExpenses } from "./split/split";
 import {
   WalletError,
@@ -67,6 +68,34 @@ export function createApp(): express.Express {
       throw err;
     }
   });
+
+  const groups = createGroupStore();
+  const groupRoute =
+    (handle: (req: express.Request, res: express.Response) => void): express.RequestHandler =>
+    (req, res) => {
+      try {
+        handle(req, res);
+      } catch (err) {
+        if (err instanceof SplitError) {
+          res.status(400).json({ error: err.code });
+          return;
+        }
+        throw err;
+      }
+    };
+
+  app.post("/groups", groupRoute((req, res) => {
+    res.status(201).json({ id: groups.create(req.body) });
+  }));
+
+  app.post("/groups/:id/expenses", groupRoute((req, res) => {
+    groups.addExpense(req.params.id, req.body);
+    res.status(201).json({ status: "recorded" });
+  }));
+
+  app.get("/groups/:id/summary", groupRoute((req, res) => {
+    res.json(groups.summary(req.params.id, store.list()));
+  }));
 
   app.use(statsRouter);
 
