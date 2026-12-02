@@ -1,4 +1,9 @@
-export type SplitErrorCode = 'INVALID_REQUEST' | 'INVALID_AMOUNT' | 'UNKNOWN_MEMBER' | 'EXACT_MISMATCH'
+export type SplitErrorCode =
+  | 'INVALID_REQUEST'
+  | 'INVALID_AMOUNT'
+  | 'UNKNOWN_MEMBER'
+  | 'EXACT_MISMATCH'
+  | 'UNSUPPORTED_CURRENCY'
 
 export class SplitError extends Error {
   constructor(public readonly code: SplitErrorCode) {
@@ -18,6 +23,21 @@ export interface SplitResult {
 }
 
 const UNIT = 1000
+
+/** R16: tỷ giá cố định (đồng cho 1 đơn vị ngoại tệ). */
+const RATES: Record<string, number> = { USD: 25450, THB: 715 }
+const isForeign = (currency: unknown): boolean => typeof currency === 'string' && Object.hasOwn(RATES, currency)
+
+/** R17: số hữu hạn, tối đa 2 chữ số thập phân. */
+const isMoney2dp = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6
+
+/** R18: đổi ra cent (số nguyên) để tránh sai số dấu phẩy động. */
+const toCents = (v: number): number => Math.round(v * 100)
+
+/** R18: cent → VND, làm tròn 1đ gần nhất, ,5 làm tròn lên. */
+const centsToVnd = (cents: number, currency: string): number =>
+  Math.floor((cents * (RATES[currency] as number) + 50) / 100)
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -95,7 +115,8 @@ function checkShape(e: unknown): asserts e is Record<string, unknown> {
   } else if (e.split === 'exact') {
     const x = e.exact
     if (!isObject(x) || Object.keys(x).length === 0) fail('INVALID_REQUEST')
-    if (!Object.values(x as object).every((v) => isInt(v) && v >= 0)) fail('INVALID_REQUEST')
+    const okValue = isForeign(e.currency) ? isMoney2dp : isInt
+    if (!Object.values(x as object).every((v) => okValue(v) && v >= 0)) fail('INVALID_REQUEST')
   } else {
     fail('INVALID_REQUEST')
   }
@@ -131,16 +152,40 @@ export function splitExpenses(input: unknown): SplitResult {
 
   for (const e of expenses as unknown[]) {
     checkShape(e)
-    if (!isInt(e.amount) || e.amount <= 0) fail('INVALID_AMOUNT')
-    const amount = e.amount as number
+    // R15: loại tiền, kiểm ngay sau hình dạng, trước số tiền.
+    const currency = e.currency === undefined ? 'VND' : e.currency
+    if (currency !== 'VND' && !isForeign(currency)) fail('UNSUPPORTED_CURRENCY')
+    const foreign = currency !== 'VND'
+    // R1/R17: số tiền.
+    if (foreign ? !isMoney2dp(e.amount) || e.amount <= 0 : !isInt(e.amount) || e.amount <= 0) fail('INVALID_AMOUNT')
     const payer = e.payer as string
     if (![payer, ...participantsOf(e)].every((n) => members.includes(n))) fail('UNKNOWN_MEMBER')
-    if (e.split === 'exact') {
-      const sum = Object.values(e.exact as Record<string, number>).reduce((a, b) => a + b, 0)
-      if (sum !== amount) fail('EXACT_MISMATCH')
+
+    const amountCents = foreign ? toCents(e.amount as number) : 0
+    const amount = foreign ? centsToVnd(amountCents, currency as string) : (e.amount as number)
+    let shares: Record<string, number>
+    if (e.split === 'exact' && foreign) {
+      // R20: so theo cent, quy đổi từng phần, phần chênh cộng vào người có phần lớn nhất.
+      const exact = e.exact as Record<string, number>
+      const cents = Object.fromEntries(Object.entries(exact).map(([n, v]) => [n, toCents(v)]))
+      const sum = Object.values(cents).reduce((a, b) => a + b, 0)
+      if (sum !== amountCents) fail('EXACT_MISMATCH')
+      shares = Object.fromEntries(
+        Object.entries(cents).map(([n, c]) => [n, centsToVnd(c, currency as string)]),
+      )
+      const diff = amount - Object.values(shares).reduce((a, b) => a + b, 0)
+      const top = pick(Object.keys(cents), (n) => cents[n] as number, true)
+      shares[top] = (shares[top] as number) + diff
+    } else {
+      if (e.split === 'exact') {
+        const sum = Object.values(e.exact as Record<string, number>).reduce((a, b) => a + b, 0)
+        if (sum !== amount) fail('EXACT_MISMATCH')
+      }
+      // R19: quy đổi trước, rồi áp dụng R3–R6 trên số VND.
+      shares = computeShares({ ...e, amount }, members)
     }
     balances[payer] = (balances[payer] as number) + amount
-    for (const [n, v] of Object.entries(computeShares(e, members))) {
+    for (const [n, v] of Object.entries(shares)) {
       balances[n] = (balances[n] as number) - v
     }
   }
