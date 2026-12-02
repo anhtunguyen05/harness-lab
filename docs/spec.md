@@ -87,3 +87,34 @@ Ví điện tử gọi webhook khi một thành viên đã chuyển tiền cho t
 ### R14. Chống ghi trùng
 - `eventId` mới → ghi nhận, trả 200 `{ "status": "recorded" }`.
 - `eventId` đã ghi nhận → **không ghi lần hai**, trả 200 `{ "status": "duplicate" }`.
+
+## M3 – Khoản chi bằng ngoại tệ
+
+### R15. Loại tiền
+- Mỗi khoản chi có thể có thêm `currency`: `"VND"`, `"USD"` hoặc `"THB"`. Không gửi → `"VND"`.
+- Giá trị khác, kể cả viết thường như `"usd"` → 400 `UNSUPPORTED_CURRENCY`.
+- Kiểm `currency` **ngay sau** bước hình dạng, **trước** số tiền (R10).
+
+### R16. Tỷ giá cố định
+- 1 USD = 25.450đ. 1 THB = 715đ.
+
+### R17. Số tiền ngoại tệ
+- VND: giữ nguyên R1 (số nguyên).
+- USD, THB: số > 0, **tối đa 2 chữ số thập phân**. Sai → 400 `INVALID_AMOUNT`.
+- Các giá trị trong `exact` bằng ngoại tệ: số ≥ 0, tối đa 2 chữ số thập phân. Sai → 400 `INVALID_REQUEST`.
+
+### R18. Quy đổi sang VND
+- Đổi số tiền ra **cent** (số nguyên): `cent = số tiền × 100`, làm tròn tới số nguyên gần nhất.
+- `tiền VND = cent × tỷ giá ÷ 100`, làm tròn tới 1đ gần nhất, **,5 làm tròn lên**.
+- Phải tính qua cent để tránh sai số dấu phẩy động. Ví dụ: 19,99 USD = 508.746đ (nhân thẳng `19.99 * 25450` ra 508745,4999… và làm tròn sai thành 508.745đ).
+
+### R19. Chia sau khi quy đổi
+- Chia đều và chia tỷ lệ: quy đổi `amount` sang VND trước, rồi áp dụng R3–R6 trên số VND đó.
+
+### R20. Chia chính xác bằng ngoại tệ
+1. So tổng `exact` với `amount` **theo cent**. Lệch → `EXACT_MISMATCH`. Ví dụ `0.1 + 0.2` với `amount: 0.3` là khớp.
+2. Quy đổi từng phần sang VND theo R18.
+3. Tổng các phần sau quy đổi có thể lệch vài đồng so với `amount` đã quy đổi. Phần chênh lệch (có thể âm) cộng vào người có phần **lớn nhất theo ngoại tệ**. Bằng nhau → tên đứng đầu A→Z.
+
+### R21. Kết quả
+- `balances` và `transfers` luôn tính bằng VND, giữ nguyên R8, R9.
