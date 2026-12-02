@@ -1,62 +1,74 @@
-import express from 'express'
-import { SIGNATURE_HEADER } from '../contracts/api'
-import { SplitError, splitExpenses } from './split/split'
-import { WalletError, createPaymentStore, parseWebhook, verifySignature } from './wallet/wallet'
+import { statsRouter } from "./stats/preview"; 
+import express from "express";
+import { SIGNATURE_HEADER } from "../contracts/api";
+import { SplitError, splitExpenses } from "./split/split";
+import {
+  WalletError,
+  createPaymentStore,
+  parseWebhook,
+  verifySignature,
+} from "./wallet/wallet";
 
 export function createApp(): express.Express {
-  const app = express()
-  const store = createPaymentStore()
+  const app = express();
+  const store = createPaymentStore();
 
   // Webhook cần raw body để kiểm chữ ký (R12) nên đăng ký trước express.json().
-  app.post('/webhooks/wallet', express.raw({ type: () => true }), (req, res) => {
-    const secret = process.env.WALLET_WEBHOOK_SECRET
-    if (!secret) {
-      res.status(500).json({ error: 'SECRET_NOT_CONFIGURED' })
-      return
-    }
-    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
-    if (!verifySignature(raw, req.header(SIGNATURE_HEADER), secret)) {
-      res.status(401).json({ error: 'INVALID_SIGNATURE' })
-      return
-    }
-    try {
-      let json: unknown
+  app.post(
+    "/webhooks/wallet",
+    express.raw({ type: () => true }),
+    (req, res) => {
+      const secret = process.env.WALLET_WEBHOOK_SECRET;
+      if (!secret) {
+        res.status(500).json({ error: "SECRET_NOT_CONFIGURED" });
+        return;
+      }
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!verifySignature(raw, req.header(SIGNATURE_HEADER), secret)) {
+        res.status(401).json({ error: "INVALID_SIGNATURE" });
+        return;
+      }
       try {
-        json = JSON.parse(raw.toString('utf8'))
-      } catch {
-        throw new WalletError('INVALID_REQUEST')
+        let json: unknown;
+        try {
+          json = JSON.parse(raw.toString("utf8"));
+        } catch {
+          throw new WalletError("INVALID_REQUEST");
+        }
+        res.json({ status: store.record(parseWebhook(json)) });
+      } catch (err) {
+        if (err instanceof WalletError) {
+          res.status(400).json({ error: err.code });
+          return;
+        }
+        throw err;
       }
-      res.json({ status: store.record(parseWebhook(json)) })
-    } catch (err) {
-      if (err instanceof WalletError) {
-        res.status(400).json({ error: err.code })
-        return
-      }
-      throw err
-    }
-  })
+    },
+  );
 
-  app.get('/wallet/payments', (_req, res) => {
-    res.json({ payments: store.list() })
-  })
+  app.get("/wallet/payments", (_req, res) => {
+    res.json({ payments: store.list() });
+  });
 
-  app.use(express.json())
+  app.use(express.json());
 
-  app.get('/health', (_req, res) => {
-    res.json({ status: 'ok' })
-  })
+  app.get("/health", (_req, res) => {
+    res.json({ status: "ok" });
+  });
 
-  app.post('/split', (req, res) => {
+  app.post("/split", (req, res) => {
     try {
-      res.json(splitExpenses(req.body))
+      res.json(splitExpenses(req.body));
     } catch (err) {
       if (err instanceof SplitError) {
-        res.status(400).json({ error: err.code })
-        return
+        res.status(400).json({ error: err.code });
+        return;
       }
-      throw err
+      throw err;
     }
-  })
+  });
 
-  return app
+  app.use(statsRouter);
+
+  return app;
 }
