@@ -2,7 +2,7 @@ import { Router } from "express";
 
 // Đọc số nguyên dương từ query string. Không hợp lệ thì trả về null.
 function toPositiveInt(value: unknown): number | null {
-  if (typeof value != "string" || value == "") return null;
+  if (typeof value !== "string" || value === "") return null;
   const n = Number(value);
   if (!Number.isInteger(n) || n <= 0) return null;
   return n;
